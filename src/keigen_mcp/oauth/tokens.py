@@ -100,43 +100,40 @@ def resolve_client(
     return store.get_client(client_id)
 
 
-def is_valid_redirect_uri(uri: str) -> bool:
-    """Validate OAuth redirect URI: https:// or loopback http://, with no #fragment."""
+def _parse_http_uri_without_fragment(uri: str) -> tuple[str, str] | None:
     if not isinstance(uri, str) or not uri or any(ch.isspace() for ch in uri):
-        return False
+        return None
     if "#" in uri:
-        return False
+        return None
     try:
         parsed = urlsplit(uri)
     except ValueError:
-        return False
+        return None
     if parsed.fragment:
+        return None
+    hostname = parsed.hostname
+    if not parsed.netloc or not hostname:
+        return None
+    return parsed.scheme.lower(), hostname.lower()
+
+
+def is_valid_redirect_uri(uri: str) -> bool:
+    """Validate OAuth redirect URI: https:// or loopback http://, with no #fragment."""
+    parsed = _parse_http_uri_without_fragment(uri)
+    if parsed is None:
         return False
-    if not parsed.netloc or not parsed.hostname:
-        return False
-    scheme = parsed.scheme.lower()
+    scheme, hostname = parsed
     if scheme == "https":
         return True
     if scheme == "http":
-        return parsed.hostname.lower() in _LOOPBACK_HOSTS
+        return hostname in _LOOPBACK_HOSTS
     return False
 
 
 def is_valid_resource_uri(uri: str) -> bool:
     """Validate RFC 8707 resource parameter: http/https URI without #fragment."""
-    if not isinstance(uri, str) or not uri or any(ch.isspace() for ch in uri):
-        return False
-    if "#" in uri:
-        return False
-    try:
-        parsed = urlsplit(uri)
-    except ValueError:
-        return False
-    if parsed.fragment:
-        return False
-    return (
-        parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc) and bool(parsed.hostname)
-    )
+    parsed = _parse_http_uri_without_fragment(uri)
+    return parsed is not None and parsed[0] in {"http", "https"}
 
 
 def is_supported_auth_method(method: str) -> bool:
@@ -262,8 +259,8 @@ def extract_and_authenticate_client(
     form_client_secret = form_client_secret_raw if isinstance(form_client_secret_raw, str) else ""
 
     used_basic = False
-    client_id = ""
-    client_secret: str | None = None
+    client_id: str
+    client_secret: str | None
 
     if auth_header:
         scheme, _, param = auth_header.partition(" ")

@@ -12,6 +12,7 @@ import random
 import time
 import uuid
 import weakref
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from types import TracebackType
 from typing import Any, Self
@@ -177,7 +178,7 @@ class KleinanzeigenAPI:
     async def close(self) -> None:
         if self._owns_session and self._s is not None:
             close_fn = getattr(self._s, "close", None)
-            if close_fn is not None:
+            if callable(close_fn):
                 res = close_fn()
                 if inspect.isawaitable(res):
                     await res
@@ -236,8 +237,12 @@ class KleinanzeigenAPI:
                         await asyncio.sleep(wait)
                     await asyncio.sleep(random.uniform(0.3, 0.7))
 
+                session = self._s
+                if session is None:
+                    raise KleinanzeigenAPIError("HTTP session is closed.")
+
                 try:
-                    r = await self._s.get(
+                    r = await session.get(
                         url,
                         params=params,
                         headers=self._headers(),
@@ -296,9 +301,9 @@ class KleinanzeigenAPI:
         (e.g. credentials stopped working), it falls back to the website endpoint.
         """
         try:
-            cands = await self._resolve_location_api(query)
-            if cands:
-                return cands
+            candidates = await self._resolve_location_api(query)
+            if candidates:
+                return candidates
         except (KleinanzeigenAPIError, OSError, TimeoutError, ValueError, RuntimeError) as exc:
             logger.debug("API location lookup failed, falling back to web: %s", exc)
         return await self._resolve_location_web(query)
@@ -350,10 +355,11 @@ class KleinanzeigenAPI:
 
     async def _resolve_location_web(self, query: str) -> list[tuple[str, str]]:
         """Look up a place name on the website (used as backup)."""
-        if self._s is None:
+        session = self._s
+        if session is None:
             raise KleinanzeigenAPIError("HTTP session is closed.")
         try:
-            r = await self._s.get(
+            r = await session.get(
                 f"{WEB_HOST}/s-ort-empfehlungen.json",
                 params={"query": query},
                 headers={
@@ -411,12 +417,12 @@ class KleinanzeigenAPI:
                 name = str(raw_name) if raw_name is not None else ""
                 raw_label = at.get("localized-label")
                 label = str(raw_label) if raw_label is not None else (name or None)
-                vlist = at.get("value")
-                if isinstance(vlist, dict):
-                    vlist = [vlist]
+                value_list = at.get("value")
+                if isinstance(value_list, dict):
+                    value_list = [value_list]
                 v: Any = None
-                if isinstance(vlist, list) and vlist:
-                    first = vlist[0]
+                if isinstance(value_list, list) and value_list:
+                    first = value_list[0]
                     v = first.get("value") if isinstance(first, dict) else first
                 if label is not None:
                     attrs[label] = v
@@ -552,7 +558,7 @@ class KleinanzeigenAPI:
                 status_code=r.status_code,
             )
         total = int(_num((paging or {}).get("numFound")) or 0)
-        raw = block.get("ad", [])
+        raw: Any = block.get("ad")
         if raw is None:
             raw = []
         elif isinstance(raw, dict):  # capi returns a single object when 1 result
@@ -589,7 +595,7 @@ class KleinanzeigenAPI:
         pages: int = 1,
         size: int = 25,
         sort_by_price: bool = False,
-        on_progress: Any = None,
+        on_progress: Callable[[int, int, int], Any] | None = None,
     ) -> list[Listing]:
         """Search kleinanzeigen.de across one or more result pages."""
         if category is not None and category_id is not None:
@@ -653,7 +659,7 @@ class KleinanzeigenAPI:
                     continue
                 seen.add(listing.id)
                 results.append(listing)
-            if on_progress:
+            if callable(on_progress):
                 total_pages_approx = max(1, (total + size - 1) // size) if size > 0 else pages
                 res = on_progress(page + 1, min(pages, total_pages_approx), len(results))
                 if inspect.isawaitable(res):

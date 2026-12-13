@@ -122,16 +122,16 @@ def resolve_category(value: str | int | None) -> str | None:
         msg = f"Category name {value!r} is ambiguous: {opts}. " "Pass the numeric id instead."
         raise ValueError(msg)
 
-    cands = find_categories(s, limit=6)
-    if len(cands) == 1:
-        return cands[0].id
-    if not cands:
+    candidates = find_categories(s, limit=6)
+    if len(candidates) == 1:
+        return candidates[0].id
+    if not candidates:
         msg = (
             f"Unknown category {value!r}. Browse with find_categories({value!r}) "
             f"or KleinanzeigenAPI().find_categories({value!r})."
         )
         raise ValueError(msg)
-    opts = "; ".join(f"{c.name} (id {c.id})" for c in cands)
+    opts = "; ".join(f"{c.name} (id {c.id})" for c in candidates)
     msg = (
         f"Ambiguous category {value!r}. Did you mean: {opts}? "
         "Pass an exact name or the numeric id."

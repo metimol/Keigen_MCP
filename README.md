@@ -76,26 +76,26 @@ When deploying behind a reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel,
 
 ## Environment Variables
 
-| Variable | Required | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `APP_USER` | For live API | `None` | Kleinanzeigen mobile Basic-Auth username (e.g. `android`). |
-| `APP_PASSWORD` | For live API | `None` | Kleinanzeigen mobile Basic-Auth password. |
-| `APP_VERSION` | For live API | `2026.23.1` | Kleinanzeigen Android app version header. |
-| `PUBLIC_BASE_URL` | No | `None` | External HTTPS base URL for reverse-proxy deployments (trailing `/` stripped). |
-| `MCP_BASE_URL` | No | `None` | Alias for `PUBLIC_BASE_URL` (`PUBLIC_BASE_URL` takes precedence). |
-| `MCP_AUTH_PASSWORD` | No | `""` | Password for `/authorize`. Unset/empty enables unauthenticated mode. |
-| `OAUTH_CLIENT_ID` | No | `None` | Pre-configured manual OAuth client ID (e.g. Gemini Connected Apps). |
-| `OAUTH_CLIENT_SECRET` | No | `None` | Pre-configured manual OAuth client secret (optional for public PKCE clients). |
-| `OAUTH_REDIRECT_URIS` | No | `None` | Comma-separated allowed `redirect_uri` values for the manual client. |
-| `OAUTH_TOKEN_SECRET` | No | `None` | HS256 JWT signing secret (auto-generated and persisted in `OAUTH_DATA_DIR` if unset). |
-| `OAUTH_DATA_DIR` | No | `./data` | Directory for persistent SQLite database `oauth.db` (`/data` in Docker). |
-| `OAUTH_ACCESS_TOKEN_TTL_SECONDS` | No | `3600` | Access token lifetime in seconds. |
-| `OAUTH_REFRESH_TOKEN_TTL_SECONDS` | No | `2592000` | Refresh token lifetime in seconds (extended on each refresh). |
-| `MCP_HOST` | No | `0.0.0.0` | Uvicorn bind host. |
-| `MCP_PORT` | No | `8000` | Uvicorn bind port. |
-| `MCP_STATELESS_HTTP` | No | `false` | Run Streamable HTTP session manager in stateless mode. |
-| `MCP_JSON_RESPONSE` | No | `false` | Return JSON instead of SSE streams on `POST /mcp`. |
-| `KLEINANZEIGEN_RATE_LIMIT` | No | `1.0` | Minimum seconds between upstream Kleinanzeigen API requests. |
-| `KLEINANZEIGEN_TIMEOUT` | No | `25` | Upstream HTTP request timeout in seconds. |
-| `KLEINANZEIGEN_MAX_RETRIES` | No | `3` | Retry count on 429/5xx/transient upstream errors. |
-| `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
+| Variable                          | Required     | Default     | Description                                                                           |
+| :-------------------------------- | :----------- | :---------- | :------------------------------------------------------------------------------------ |
+| `APP_USER`                        | For live API | `None`      | Kleinanzeigen mobile Basic-Auth username (e.g. `android`).                            |
+| `APP_PASSWORD`                    | For live API | `None`      | Kleinanzeigen mobile Basic-Auth password.                                             |
+| `APP_VERSION`                     | For live API | `2026.23.1` | Kleinanzeigen Android app version header.                                             |
+| `PUBLIC_BASE_URL`                 | No           | `None`      | External HTTPS base URL for reverse-proxy deployments (trailing `/` stripped).        |
+| `MCP_BASE_URL`                    | No           | `None`      | Alias for `PUBLIC_BASE_URL` (`PUBLIC_BASE_URL` takes precedence).                     |
+| `MCP_AUTH_PASSWORD`               | No           | `""`        | Password for `/authorize`. Unset/empty enables unauthenticated mode.                  |
+| `OAUTH_CLIENT_ID`                 | No           | `None`      | Pre-configured manual OAuth client ID (e.g. Gemini Connected Apps).                   |
+| `OAUTH_CLIENT_SECRET`             | No           | `None`      | Pre-configured manual OAuth client secret (optional for public PKCE clients).         |
+| `OAUTH_REDIRECT_URIS`             | No           | `None`      | Comma-separated allowed `redirect_uri` values for the manual client.                  |
+| `OAUTH_TOKEN_SECRET`              | No           | `None`      | HS256 JWT signing secret (auto-generated and persisted in `OAUTH_DATA_DIR` if unset). |
+| `OAUTH_DATA_DIR`                  | No           | `./data`    | Directory for persistent SQLite database `oauth.db` (`/data` in Docker).              |
+| `OAUTH_ACCESS_TOKEN_TTL_SECONDS`  | No           | `3600`      | Access token lifetime in seconds.                                                     |
+| `OAUTH_REFRESH_TOKEN_TTL_SECONDS` | No           | `2592000`   | Refresh token lifetime in seconds (extended on each refresh).                         |
+| `MCP_HOST`                        | No           | `0.0.0.0`   | Uvicorn bind host.                                                                    |
+| `MCP_PORT`                        | No           | `8000`      | Uvicorn bind port.                                                                    |
+| `MCP_STATELESS_HTTP`              | No           | `false`     | Run Streamable HTTP session manager in stateless mode.                                |
+| `MCP_JSON_RESPONSE`               | No           | `false`     | Return JSON instead of SSE streams on `POST /mcp`.                                    |
+| `KLEINANZEIGEN_RATE_LIMIT`        | No           | `1.0`       | Minimum seconds between upstream Kleinanzeigen API requests.                          |
+| `KLEINANZEIGEN_TIMEOUT`           | No           | `25`        | Upstream HTTP request timeout in seconds.                                             |
+| `KLEINANZEIGEN_MAX_RETRIES`       | No           | `3`         | Retry count on 429/5xx/transient upstream errors.                                     |
+| `LOG_LEVEL`                       | No           | `INFO`      | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`).                      |

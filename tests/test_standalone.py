@@ -38,7 +38,7 @@ def test_no_reference_repo_paths_or_excluded_deps_in_sources() -> None:
             assert (
                 excluded not in lowered
             ), f"Excluded dependency/module {excluded!r} referenced in {file_path}"
-        # Check redis specifically as a package/import rather than matching words like 'redirect'
+        # Check Redis specifically as a package/import rather than matching words like 'redirect'
         if file_path.suffix == ".py":
             for line in lowered.splitlines():
                 stripped = line.strip()

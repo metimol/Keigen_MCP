@@ -4,12 +4,14 @@ import asyncio
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from keigen_mcp.kleinanzeigen import categories as _catalog
 from keigen_mcp.kleinanzeigen.client import (
+    ADS_NS,
     KleinanzeigenAPI,
     KleinanzeigenAPIError,
     Listing,
@@ -158,10 +160,64 @@ async def test_search_page_handles_single_dict_and_list() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_page_handles_null_ad_and_close_handles_non_callable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    null_ad_payload = {ADS_NS: {"value": {"paging": {"numFound": 0}, "ad": None}}}
+    api_null, _ = make_mock_api(lambda _url, _params, _headers: FakeResponse(200, null_ad_payload))
+    total, listings = await api_null.search_page(q="leer")
+    assert total == 0
+    assert listings == []
+
+    for fake_session in (SimpleNamespace(), SimpleNamespace(close="not-callable")):
+        monkeypatch.setattr(
+            "keigen_mcp.kleinanzeigen.client.AsyncSession",
+            lambda session_obj=fake_session, **_: session_obj,
+        )
+        owned_api = KleinanzeigenAPI(
+            rate_limit=0.0,
+            app_version="2026.23.1",
+            basic_user="u",
+            basic_pw="p",
+        )
+        await owned_api.close()
+        with pytest.raises(KleinanzeigenAPIError, match="closed"):
+            await owned_api.get_ad("123")
+
+
+@pytest.mark.asyncio
+async def test_search_invokes_sync_and_async_on_progress_callbacks() -> None:
+    def responder(_url: str, params: dict, _headers: dict) -> FakeResponse:
+        page = params["page"]
+        return FakeResponse(
+            200,
+            sample_ads_payload(ads=[sample_ad_dict(ad_id=str(page + 1))], total=2),
+        )
+
+    api, _ = make_mock_api(responder)
+    sync_calls: list[tuple[int, int, int]] = []
+    async_calls: list[tuple[int, int, int]] = []
+
+    def on_sync(page: int, total_pages: int, count: int) -> None:
+        sync_calls.append((page, total_pages, count))
+
+    async def on_async(page: int, total_pages: int, count: int) -> None:
+        async_calls.append((page, total_pages, count))
+
+    listings_sync = await api.search(pages=2, size=1, on_progress=on_sync)
+    listings_async = await api.search(pages=2, size=1, on_progress=on_async)
+
+    assert [item.id for item in listings_sync] == ["1", "2"]
+    assert [item.id for item in listings_async] == ["1", "2"]
+    assert sync_calls == [(1, 2, 1), (2, 2, 2)]
+    assert async_calls == [(1, 2, 1), (2, 2, 2)]
+
+
+@pytest.mark.asyncio
 async def test_search_pagination_exclude_and_location_id() -> None:
     page_calls: list[dict] = []
 
-    def responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def responder(url: str, params: dict, _headers: dict) -> FakeResponse:
         if url.endswith("/api/locations.json"):
             return FakeResponse(200, sample_locations_payload())
         if url.endswith("/api/ads.json"):
@@ -234,7 +290,7 @@ async def test_search_pagination_exclude_and_location_id() -> None:
 async def test_search_rentals_default_and_custom_category_id() -> None:
     seen_categories: list[str | None] = []
 
-    def responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def responder(_url: str, params: dict, _headers: dict) -> FakeResponse:
         seen_categories.append(str(params.get("categoryId")))
         return FakeResponse(200, sample_ads_payload(ads=[sample_ad_dict(ad_id="11")], total=1))
 
@@ -257,7 +313,7 @@ async def test_resolve_location_api_web_fallback_and_errors() -> None:
     ]
 
     # 2. Fallback to website when API returns 401
-    def fallback_responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def fallback_responder(url: str, _params: dict, _headers: dict) -> FakeResponse:
         if "/api/locations.json" in url:
             return FakeResponse(401, {"error": "rotated"})
         if "/s-ort-empfehlungen.json" in url:
@@ -272,7 +328,7 @@ async def test_resolve_location_api_web_fallback_and_errors() -> None:
     assert locs_fb == [("3331", "Berlin"), ("6443", "München")]
 
     # 3. Web fallback non-200 or non-dict JSON raises KleinanzeigenAPIError
-    def bad_web_status(url: str, params: dict, headers: dict) -> FakeResponse:
+    def bad_web_status(url: str, _params: dict, _headers: dict) -> FakeResponse:
         if "/api/locations.json" in url:
             return FakeResponse(500, {})
         return FakeResponse(503, text="Service Unavailable")
@@ -281,7 +337,7 @@ async def test_resolve_location_api_web_fallback_and_errors() -> None:
     with pytest.raises(KleinanzeigenAPIError):
         await api_bad_status.resolve_location("Berlin")
 
-    def bad_web_shape(url: str, params: dict, headers: dict) -> FakeResponse:
+    def bad_web_shape(url: str, _params: dict, _headers: dict) -> FakeResponse:
         if "/api/locations.json" in url:
             return FakeResponse(401, {})
         return FakeResponse(200, ["not", "a", "dict"])
@@ -299,7 +355,7 @@ async def test_categories_catalog_loading_resolution_and_ambiguity() -> None:
 
     cat_calls = 0
 
-    def responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def responder(url: str, _params: dict, _headers: dict) -> FakeResponse:
         nonlocal cat_calls
         if url.endswith("/api/categories.json"):
             cat_calls += 1
@@ -315,9 +371,13 @@ async def test_categories_catalog_loading_resolution_and_ambiguity() -> None:
     await api.ensure_categories()
     assert cat_calls == 1
 
-    assert api.get_category("203").name == "Mietwohnungen"
-    assert api.get_category("203").real_estate is True
-    assert api.get_category("217").real_estate is False
+    cat_203 = api.get_category("203")
+    assert cat_203 is not None
+    assert cat_203.name == "Mietwohnungen"
+    assert cat_203.real_estate is True
+    cat_217 = api.get_category("217")
+    assert cat_217 is not None
+    assert cat_217.real_estate is False
     assert api.get_category("999999") is None
 
     matches = api.find_categories("Fahrräder")
@@ -365,7 +425,7 @@ async def test_http_client_errors_raise_immediately_without_retry(
 ) -> None:
     attempts = 0
 
-    def responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def responder(_url: str, _params: dict, _headers: dict) -> FakeResponse:
         nonlocal attempts
         attempts += 1
         return FakeResponse(status_code, text="denied or missing")
@@ -389,11 +449,11 @@ async def test_http_client_errors_raise_immediately_without_retry(
 async def test_http_429_and_5xx_retries_then_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
     statuses = [429, 503, 200]
     attempts = 0
 
-    def responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def responder(_url: str, _params: dict, _headers: dict) -> FakeResponse:
         nonlocal attempts
         code = statuses[attempts]
         attempts += 1

@@ -164,7 +164,7 @@ async def test_call_tool_invalid_arguments_return_is_error(oauth_data_dir) -> No
 
 @pytest.mark.asyncio
 async def test_call_tool_upstream_api_error_returns_is_error(oauth_data_dir) -> None:
-    def error_responder(url: str, params: dict, headers: dict) -> FakeResponse:
+    def error_responder(url: str, _params: dict, _headers: dict) -> FakeResponse:
         if url.endswith("/api/categories.json"):
             return FakeResponse(200, sample_categories_payload())
         if url.endswith("/api/locations.json"):
@@ -186,6 +186,6 @@ async def test_call_tool_upstream_api_error_returns_is_error(oauth_data_dir) -> 
         assert r_not_found.is_error is True
         assert "404" in _error_text(r_not_found)
 
-        r_unauth = await session.call_tool("search_listings", {"q": "rad"})
-        assert r_unauth.is_error is True
-        assert "401" in _error_text(r_unauth)
+        r_unauthorized = await session.call_tool("search_listings", {"q": "rad"})
+        assert r_unauthorized.is_error is True
+        assert "401" in _error_text(r_unauthorized)

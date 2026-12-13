@@ -6,6 +6,7 @@ import hmac
 import json
 import secrets
 import time
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -18,7 +19,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from keigen_mcp.config import Settings
-from keigen_mcp.oauth.store import OAuthStore
+from keigen_mcp.oauth.store import OAuthClient, OAuthStore
 from keigen_mcp.oauth.templates import render_authorize_page, render_oauth_error_page
 from keigen_mcp.oauth.tokens import (
     ClientAuthError,
@@ -159,6 +160,29 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
             status_code=404,
         )
 
+    async def _authenticate_form_request(
+        request: Request,
+    ) -> tuple[OAuthStore, Mapping[str, Any], OAuthClient] | Response:
+        if not settings.auth_enabled:
+            return _disabled_response()
+
+        active_store = _require_store()
+        try:
+            form = await request.form()
+        except (HTTPException, MultiPartException, ValueError, UnicodeDecodeError):
+            return _oauth_error_json("invalid_request", "Malformed form body.")
+        try:
+            client = extract_and_authenticate_client(request, form, settings, active_store)
+        except ClientAuthError as exc:
+            extra_headers = {"WWW-Authenticate": "Basic"} if exc.used_basic else None
+            return _oauth_error_json(
+                "invalid_client",
+                str(exc),
+                status_code=401,
+                extra_headers=extra_headers,
+            )
+        return active_store, form, client
+
     async def protected_resource_metadata(request: Request) -> Response:
         if not settings.auth_enabled:
             return _disabled_response()
@@ -281,8 +305,9 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
         client_secret: str | None = None
         secret_hash: str | None = None
         if auth_method != "none":
-            client_secret = secrets.token_urlsafe(32)
-            secret_hash = hash_secret(client_secret)
+            generated_secret = secrets.token_urlsafe(32)
+            client_secret = generated_secret
+            secret_hash = hash_secret(generated_secret)
 
         active_store = _require_store()
         client = active_store.create_client(
@@ -502,24 +527,10 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
         )
 
     async def token_endpoint(request: Request) -> Response:
-        if not settings.auth_enabled:
-            return _disabled_response()
-
-        active_store = _require_store()
-        try:
-            form = await request.form()
-        except (HTTPException, MultiPartException, ValueError, UnicodeDecodeError):
-            return _oauth_error_json("invalid_request", "Malformed form body.")
-        try:
-            client = extract_and_authenticate_client(request, form, settings, active_store)
-        except ClientAuthError as exc:
-            extra_headers = {"WWW-Authenticate": "Basic"} if exc.used_basic else None
-            return _oauth_error_json(
-                "invalid_client",
-                str(exc),
-                status_code=401,
-                extra_headers=extra_headers,
-            )
+        auth_result = await _authenticate_form_request(request)
+        if isinstance(auth_result, Response):
+            return auth_result
+        active_store, form, client = auth_result
 
         grant_type = _clean_optional(form.get("grant_type"))
         base_url = resolve_base_url(request, settings)
@@ -581,18 +592,20 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
             refresh_token: str | None = None
             refresh_token_hash: str | None = None
             if "refresh_token" in client.grant_types:
-                refresh_token = secrets.token_urlsafe(48)
-                refresh_token_hash = hash_secret(refresh_token)
+                issued_refresh_token = secrets.token_urlsafe(48)
+                issued_refresh_hash = hash_secret(issued_refresh_token)
                 refresh_expires_at = now + settings.oauth_refresh_token_ttl_seconds
 
                 active_store.create_refresh_token(
-                    token_hash=refresh_token_hash,
+                    token_hash=issued_refresh_hash,
                     client_id=client.client_id,
                     scope=auth_code.scope,
                     resource=effective_resource,
                     expires_at=refresh_expires_at,
                     now=now,
                 )
+                refresh_token = issued_refresh_token
+                refresh_token_hash = issued_refresh_hash
 
             access_token, jti, access_expires_at = mint_access_token(
                 signing_key=signing_key,
@@ -729,24 +742,10 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
         )
 
     async def revoke_endpoint(request: Request) -> Response:
-        if not settings.auth_enabled:
-            return _disabled_response()
-
-        active_store = _require_store()
-        try:
-            form = await request.form()
-        except (HTTPException, MultiPartException, ValueError, UnicodeDecodeError):
-            return _oauth_error_json("invalid_request", "Malformed form body.")
-        try:
-            client = extract_and_authenticate_client(request, form, settings, active_store)
-        except ClientAuthError as exc:
-            extra_headers = {"WWW-Authenticate": "Basic"} if exc.used_basic else None
-            return _oauth_error_json(
-                "invalid_client",
-                str(exc),
-                status_code=401,
-                extra_headers=extra_headers,
-            )
+        auth_result = await _authenticate_form_request(request)
+        if isinstance(auth_result, Response):
+            return auth_result
+        active_store, form, client = auth_result
 
         token = _clean_optional(form.get("token"))
         if not token:
@@ -762,7 +761,7 @@ def build_oauth_routes(settings: Settings, store: OAuthStore | None) -> list[Rou
             now=now,
         )
 
-        # Also check if token is a valid signed access token JWT and revoke its jti.
+        # Also check if token is a validly signed access token JWT and revoke its jti.
         try:
             payload = decode_access_token(token, signing_key, verify_exp=False)
         except (jwt.PyJWTError, ValueError, TypeError):

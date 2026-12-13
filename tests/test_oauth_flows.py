@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -66,12 +67,12 @@ async def _authorize_and_get_code(
 
     post_resp = await client.post("/authorize", data=form_data)
     assert post_resp.status_code == 302, post_resp.text
-    location = post_resp.headers["location"]
+    location = str(post_resp.headers["location"])
     parsed = urlsplit(location)
     qs = parse_qs(parsed.query)
     assert qs.get("state") == [state]
     assert "code" in qs
-    return qs["code"][0]
+    return str(qs["code"][0])
 
 
 async def _exchange_code(
@@ -104,6 +105,59 @@ async def _exchange_code(
             data["client_secret"] = client_secret
 
     return await client.post("/token", data=data, headers=headers)
+
+
+async def _issue_dcr_tokens(
+    client: httpx.AsyncClient,
+    *,
+    client_id: str,
+    client_secret: str | None,
+    redirect_uri: str,
+    password: str = "pw",
+    resource: str = "http://testserver/mcp",
+) -> dict[str, Any]:
+    verifier, challenge = make_pkce_pair()
+    code = await _authorize_and_get_code(
+        client,
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        code_challenge=challenge,
+        password=password,
+        resource=resource,
+    )
+    tok_resp = await _exchange_code(
+        client,
+        code=code,
+        redirect_uri=redirect_uri,
+        code_verifier=verifier,
+        client_id=client_id,
+        client_secret=client_secret,
+        resource=resource,
+    )
+    assert tok_resp.status_code == 200, tok_resp.text
+    return tok_resp.json()
+
+
+async def _refresh_and_assert(
+    client: httpx.AsyncClient,
+    *,
+    refresh_token: str,
+    client_id: str,
+    client_secret: str,
+) -> dict[str, Any]:
+    resp = await client.post(
+        "/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+            "client_secret": client_secret,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["refresh_token"] == refresh_token
+    return data
 
 
 @pytest.mark.asyncio
@@ -194,14 +248,17 @@ async def test_protected_mode_401_and_cors_preflight(oauth_data_dir: Path) -> No
         assert preflight.status_code in (200, 204)
         assert preflight.headers.get("access-control-allow-origin") == "*"
 
-        unauth = await http.post(
+        unauthorized_resp = await http.post(
             "/mcp",
             headers={"Origin": "https://gemini.google.com"},
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
         )
-        assert unauth.status_code == 401
-        assert "mcp-session-id" in unauth.headers.get("access-control-expose-headers", "").lower()
-        www_auth = unauth.headers.get("www-authenticate", "")
+        assert unauthorized_resp.status_code == 401
+        assert (
+            "mcp-session-id"
+            in unauthorized_resp.headers.get("access-control-expose-headers", "").lower()
+        )
+        www_auth = unauthorized_resp.headers.get("www-authenticate", "")
         assert www_auth.startswith("Bearer")
         assert (
             'resource_metadata="http://testserver/.well-known/oauth-protected-resource"' in www_auth
@@ -248,11 +305,11 @@ async def test_public_base_url_well_known_metadata_and_forwarded_headers(
         assert as_json["code_challenge_methods_supported"] == ["S256"]
         assert "refresh_token" in as_json["grant_types_supported"]
 
-        unauth = await http.post("/mcp", json={})
-        assert unauth.status_code == 401
+        unauthorized_resp = await http.post("/mcp", json={})
+        assert unauthorized_resp.status_code == 401
         assert (
             'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"'
-            in unauth.headers["www-authenticate"]
+            in unauthorized_resp.headers["www-authenticate"]
         )
 
     # Without PUBLIC_BASE_URL, X-Forwarded-* headers are honored
@@ -321,7 +378,7 @@ async def test_authorize_html_xss_escaping_wrong_password_and_query_preservation
         )
         assert bad_client.status_code == 400
 
-        bad_redir = await http.get(
+        bad_redirect = await http.get(
             "/authorize",
             params={
                 "response_type": "code",
@@ -331,7 +388,7 @@ async def test_authorize_html_xss_escaping_wrong_password_and_query_preservation
                 "code_challenge_method": "S256",
             },
         )
-        assert bad_redir.status_code == 400
+        assert bad_redirect.status_code == 400
 
         # GET /authorize serves escaped HTML with Cache-Control: no-store
         get_resp = await http.get(
@@ -669,26 +726,12 @@ async def test_non_rotating_refresh_token_extends_expiry_and_revoke_invalidates(
         ) as http:
             redirect_uri = "https://client.example.com/cb"
             dcr = await _register_dcr_client(http, redirect_uri=redirect_uri)
-            verifier, challenge = make_pkce_pair()
-            code = await _authorize_and_get_code(
+            tok1 = await _issue_dcr_tokens(
                 http,
                 client_id=dcr["client_id"],
+                client_secret=dcr["client_secret"],
                 redirect_uri=redirect_uri,
-                code_challenge=challenge,
-                password="pw",
-                resource="http://testserver/mcp",
             )
-            tok1 = (
-                await _exchange_code(
-                    http,
-                    code=code,
-                    redirect_uri=redirect_uri,
-                    code_verifier=verifier,
-                    client_id=dcr["client_id"],
-                    client_secret=dcr["client_secret"],
-                    resource="http://testserver/mcp",
-                )
-            ).json()
 
             original_refresh = tok1["refresh_token"]
             db_path = oauth_data_dir / "oauth.db"
@@ -697,18 +740,12 @@ async def test_non_rotating_refresh_token_extends_expiry_and_revoke_invalidates(
 
             # Advance 60s and refresh -> exact same refresh_token and extended expiry
             now[0] += 60
-            ref1 = await http.post(
-                "/token",
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": original_refresh,
-                    "client_id": dcr["client_id"],
-                    "client_secret": dcr["client_secret"],
-                },
+            ref1_json = await _refresh_and_assert(
+                http,
+                refresh_token=original_refresh,
+                client_id=dcr["client_id"],
+                client_secret=dcr["client_secret"],
             )
-            assert ref1.status_code == 200, ref1.text
-            ref1_json = ref1.json()
-            assert ref1_json["refresh_token"] == original_refresh
             access_after_ref1 = ref1_json["access_token"]
 
             with sqlite3.connect(db_path) as conn:
@@ -717,18 +754,12 @@ async def test_non_rotating_refresh_token_extends_expiry_and_revoke_invalidates(
 
             # Advance another 60s (past original 100s TTL!) -> still valid because extended
             now[0] += 60
-            ref2 = await http.post(
-                "/token",
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": original_refresh,
-                    "client_id": dcr["client_id"],
-                    "client_secret": dcr["client_secret"],
-                },
+            ref2_json = await _refresh_and_assert(
+                http,
+                refresh_token=original_refresh,
+                client_id=dcr["client_id"],
+                client_secret=dcr["client_secret"],
             )
-            assert ref2.status_code == 200, ref2.text
-            ref2_json = ref2.json()
-            assert ref2_json["refresh_token"] == original_refresh
             access_after_ref2 = ref2_json["access_token"]
 
         # Both unexpired access tokens work on /mcp before revocation
@@ -818,48 +849,20 @@ async def test_persistence_across_server_restarts(oauth_data_dir: Path) -> None:
         dcr = await _register_dcr_client(http, redirect_uri=redirect_uri)
 
         # Active session #1
-        v1, c1 = make_pkce_pair()
-        code1 = await _authorize_and_get_code(
+        tok1 = await _issue_dcr_tokens(
             http,
             client_id=dcr["client_id"],
+            client_secret=dcr["client_secret"],
             redirect_uri=redirect_uri,
-            code_challenge=c1,
-            password="pw",
-            resource="http://testserver/mcp",
         )
-        tok1 = (
-            await _exchange_code(
-                http,
-                code=code1,
-                redirect_uri=redirect_uri,
-                code_verifier=v1,
-                client_id=dcr["client_id"],
-                client_secret=dcr["client_secret"],
-                resource="http://testserver/mcp",
-            )
-        ).json()
 
         # Revoked session #2
-        v2, c2 = make_pkce_pair()
-        code2 = await _authorize_and_get_code(
+        tok2 = await _issue_dcr_tokens(
             http,
             client_id=dcr["client_id"],
+            client_secret=dcr["client_secret"],
             redirect_uri=redirect_uri,
-            code_challenge=c2,
-            password="pw",
-            resource="http://testserver/mcp",
         )
-        tok2 = (
-            await _exchange_code(
-                http,
-                code=code2,
-                redirect_uri=redirect_uri,
-                code_verifier=v2,
-                client_id=dcr["client_id"],
-                client_secret=dcr["client_secret"],
-                resource="http://testserver/mcp",
-            )
-        ).json()
         await http.post(
             "/revoke",
             data={
@@ -890,38 +893,21 @@ async def test_persistence_across_server_restarts(oauth_data_dir: Path) -> None:
             follow_redirects=False,
         ) as http:
             # Refresh token from instance #1 still works on instance #2
-            ref = await http.post(
-                "/token",
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": tok1["refresh_token"],
-                    "client_id": dcr["client_id"],
-                    "client_secret": dcr["client_secret"],
-                },
-            )
-            assert ref.status_code == 200
-            assert ref.json()["refresh_token"] == tok1["refresh_token"]
-
-            # DCR client still exists on instance #2 for a new auth code flow
-            v3, c3 = make_pkce_pair()
-            code3 = await _authorize_and_get_code(
+            await _refresh_and_assert(
                 http,
-                client_id=dcr["client_id"],
-                redirect_uri=redirect_uri,
-                code_challenge=c3,
-                password="pw",
-                resource="http://testserver/mcp",
-            )
-            tok3 = await _exchange_code(
-                http,
-                code=code3,
-                redirect_uri=redirect_uri,
-                code_verifier=v3,
+                refresh_token=tok1["refresh_token"],
                 client_id=dcr["client_id"],
                 client_secret=dcr["client_secret"],
-                resource="http://testserver/mcp",
             )
-            assert tok3.status_code == 200
+
+            # DCR client still exists on instance #2 for a new auth code flow
+            tok3 = await _issue_dcr_tokens(
+                http,
+                client_id=dcr["client_id"],
+                client_secret=dcr["client_secret"],
+                redirect_uri=redirect_uri,
+            )
+            assert "access_token" in tok3
 
             # Revoked tokens from instance #1 remain revoked on instance #2
             rev_access_check = await http.post(
@@ -941,3 +927,95 @@ async def test_persistence_across_server_restarts(oauth_data_dir: Path) -> None:
                 },
             )
             assert rev_refresh_check.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_revoke_auth_errors_and_uri_validation_edge_cases(
+    oauth_data_dir: Path,
+) -> None:
+    api, _ = make_mock_api()
+    settings = Settings(mcp_auth_password="pw", oauth_data_dir=oauth_data_dir)
+    app = build_test_app(settings, api_client=api)
+
+    async with (
+        app_lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            follow_redirects=False,
+        ) as http,
+    ):
+        for loopback_uri in (
+            "http://127.0.0.1:8080/cb",
+            "http://localhost/cb",
+            "http://[::1]:8080/cb",
+        ):
+            ok_reg = await http.post("/register", json={"redirect_uris": [loopback_uri]})
+            assert ok_reg.status_code == 201, loopback_uri
+
+        non_loopback_http = "http" + "://client.example.com/cb"
+        for bad_uri in (
+            non_loopback_http,
+            "https://client.example.com/cb#frag",
+            "https://client.example.com/cb with-space",
+            "ftp://client.example.com/cb",
+            "",
+        ):
+            bad_reg = await http.post("/register", json={"redirect_uris": [bad_uri]})
+            assert bad_reg.status_code == 400, bad_uri
+            assert bad_reg.json()["error"] == "invalid_redirect_uri"
+
+        dcr = await _register_dcr_client(http, redirect_uri="https://client.example.com/cb")
+        _, challenge = make_pkce_pair()
+
+        for bad_resource in (
+            "https://mcp.example.com/mcp#frag",
+            "ftp://mcp.example.com/mcp",
+        ):
+            bad_auth = await http.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": dcr["client_id"],
+                    "redirect_uri": "https://client.example.com/cb",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": bad_resource,
+                },
+            )
+            assert bad_auth.status_code == 400, bad_resource
+
+        http_resource = "http" + "://internal.example.com:8080/mcp"
+        ok_auth = await http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": dcr["client_id"],
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": http_resource,
+            },
+        )
+        assert ok_auth.status_code == 200
+
+        bad_creds = base64.b64encode(f"{dcr['client_id']}:wrong-secret".encode()).decode()
+        rev_basic = await http.post(
+            "/revoke",
+            headers={"Authorization": f"Basic {bad_creds}"},
+            data={"token": "some-token"},
+        )
+        assert rev_basic.status_code == 401
+        assert rev_basic.json()["error"] == "invalid_client"
+        assert rev_basic.headers.get("www-authenticate") == "Basic"
+
+        rev_post = await http.post(
+            "/revoke",
+            data={
+                "token": "some-token",
+                "client_id": dcr["client_id"],
+                "client_secret": "wrong-secret",
+            },
+        )
+        assert rev_post.status_code == 401
+        assert rev_post.json()["error"] == "invalid_client"

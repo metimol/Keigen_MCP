@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -20,7 +20,7 @@ READ_ONLY_ANNOTATIONS = ToolAnnotations(
     open_world_hint=True,
 )
 
-ApiProvider = (
+ApiProvider: TypeAlias = (
     KleinanzeigenAPI | Callable[[], Awaitable[KleinanzeigenAPI]] | Callable[[], KleinanzeigenAPI]
 )
 
@@ -331,7 +331,7 @@ def register_tools(mcp: MCPServer, api_provider: ApiProvider) -> None:
                 category_id=cat_id_clean,
             )
             formatted: dict[str, dict[str, Any]] = {}
-            for fname, spec in raw_filters.items():
+            for filter_name, spec in raw_filters.items():
                 entry = dict(spec)
                 if "values" in entry and entry["values"] is not None:
                     entry["values"] = [
@@ -340,7 +340,7 @@ def register_tools(mcp: MCPServer, api_provider: ApiProvider) -> None:
                         else item
                         for item in entry["values"]
                     ]
-                formatted[fname] = entry
+                formatted[filter_name] = entry
 
             return {
                 "category_id": resolved_cid,

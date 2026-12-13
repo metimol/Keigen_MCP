@@ -12,6 +12,7 @@ from typing import Any
 import anyio
 import httpx2
 import pytest
+from anyio.abc import TaskStatus
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -316,7 +317,7 @@ def make_mock_api(responder=None) -> tuple[KleinanzeigenAPI, FakeSession]:
     """Create a KleinanzeigenAPI wired to an in-memory FakeSession."""
     if responder is None:
 
-        def default_responder(url: str, params: dict, headers: dict) -> FakeResponse:
+        def default_responder(url: str, _params: dict, _headers: dict) -> FakeResponse:
             if url.endswith("/api/categories.json"):
                 return FakeResponse(200, sample_categories_payload())
             if url.endswith("/api/locations.json"):
@@ -338,8 +339,8 @@ def make_mock_api(responder=None) -> tuple[KleinanzeigenAPI, FakeSession]:
         app_version="2026.23.1",
         timeout=5,
         max_retries=2,
-        basic_user="testuser",
-        basic_pw="testpass",
+        basic_user="test-user",
+        basic_pw="test-password",
         session=session,
     )
     return api, session
@@ -393,8 +394,12 @@ async def app_lifespan(app):
             startup_error = RuntimeError(message.get("message", "ASGI lifespan startup failed"))
             startup_complete.set()
 
-    async def run_lifespan() -> None:
+    async def run_lifespan(
+        *,
+        task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
+    ) -> None:
         nonlocal startup_error
+        task_status.started()
         try:
             await app(
                 {"type": "lifespan", "asgi": {"version": "3.0", "spec_version": "2.0"}},
@@ -408,7 +413,7 @@ async def app_lifespan(app):
             raise
 
     async with anyio.create_task_group() as tg:
-        tg.start_soon(run_lifespan)
+        await tg.start(run_lifespan)
         await startup_complete.wait()
         if startup_error is not None:
             raise startup_error

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from mcp.server import MCPServer
@@ -86,9 +87,9 @@ def create_app(
         Mount("/", app=mcp_asgi_app),
     ]
 
-    middleware = [
-        Middleware(
-            CORSMiddleware,
+    def _cors_middleware(app: Any, /) -> Any:
+        return CORSMiddleware(
+            app,
             allow_origins=["*"],
             allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
             allow_headers=[
@@ -101,7 +102,8 @@ def create_app(
             ],
             expose_headers=["Mcp-Session-Id"],
         )
-    ]
+
+    middleware = [Middleware(_cors_middleware)]
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
